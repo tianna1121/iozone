@@ -1,0 +1,130 @@
+name: Build IOzone for x86_64
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      TZ: Asia/Shanghai
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install toolchain and dependencies
+        run: |
+          apt-get update
+          apt-get install -y gcc make git file curl tzdata
+          ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+          echo "=== Toolchain version ==="
+          gcc --version
+
+      - name: Clone repository
+        run: |
+          git clone --depth 1 http://gitea:3000/${{ github.repository }}.git .
+          ls -la src/current/
+
+      - name: Build IOzone for x86_64 (static)
+        run: |
+          cd src/current
+
+          echo "=== Building IOzone for x86_64 ==="
+          CC=gcc
+
+          # 编译主程序 iozone
+          echo "--- Building iozone ---"
+          $CC -O3 -c -static -Dunix -DHAVE_ANSIC_C -DASYNC_IO -DHAVE_PREAD \
+            -DNAME='"linux-x86_64"' -DSHARED_MEM \
+            -Dlinux -D_LARGEFILE64_SOURCE \
+            iozone.c -o iozone.o
+
+          $CC -O3 -c -static -Dunix -DHAVE_ANSIC_C -DASYNC_IO \
+            -D_LARGEFILE64_SOURCE -DSHARED_MEM -Dlinux \
+            libbif.c -o libbif.o
+
+          $CC -O3 -c -static -Dunix -Dlinux -DHAVE_ANSIC_C -DASYNC_IO \
+            -D_LARGEFILE64_SOURCE \
+            libasync.c -o libasync.o
+
+          $CC -O3 -static iozone.o libasync.o libbif.o \
+            -lpthread -lrt -o iozone
+
+          if [ -f "iozone" ]; then
+            echo "✓ iozone built successfully"
+            file iozone
+            ls -lh iozone
+            cp iozone ../../
+          else
+            echo "✗ iozone build failed"
+            exit 1
+          fi
+
+          # 编译 fileop 工具
+          echo ""
+          echo "--- Building fileop ---"
+          $CC -O3 -static -D_GNU_SOURCE -Dlinux -c fileop.c -o fileop.o
+          $CC -O3 -static fileop.o -o fileop
+
+          if [ -f "fileop" ]; then
+            echo "✓ fileop built successfully"
+            file fileop
+            ls -lh fileop
+            cp fileop ../../
+          fi
+
+          echo ""
+          echo "=== Build Summary ==="
+          ls -lh ../../iozone ../../fileop 2>/dev/null || echo "Some builds failed"
+
+      - name: Upload binaries to Artifact Repository
+        env:
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.PLATFORM_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$PLATFORM_TOKEN" ]; then
+            echo "Warning: PLATFORM_URL or PLATFORM_TOKEN not set, skipping upload"
+            exit 0
+          fi
+
+          VERSION="3.506.$(date +%Y%m%d%H%M%S)"
+
+          if [ -f "iozone" ]; then
+            echo "=== Uploading iozone-x86_64 ==="
+            curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+              -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+              -F "name=iozone-x86_64" \
+              -F "description=IOzone - Filesystem benchmark tool (x86_64 static ELF)" \
+              -F "version=${VERSION}" \
+              -F "git_commit=${{ github.sha }}" \
+              -F "git_branch=${{ github.ref_name }}" \
+              -F "git_repo=${{ github.repository }}" \
+              -F "build_config=gcc -O3 -static" \
+              -F "compiler_version=gcc" \
+              -F "workflow_name=${{ github.workflow }}" \
+              -F "workflow_run_id=${{ github.run_number }}" \
+              -F "file=@iozone"
+            echo ""
+          fi
+
+          if [ -f "fileop" ]; then
+            echo "=== Uploading fileop-x86_64 ==="
+            curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+              -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+              -F "name=fileop-x86_64" \
+              -F "description=Fileop - File operation benchmark (x86_64 static ELF)" \
+              -F "version=${VERSION}" \
+              -F "git_commit=${{ github.sha }}" \
+              -F "git_branch=${{ github.ref_name }}" \
+              -F "git_repo=${{ github.repository }}" \
+              -F "build_config=gcc -O3 -static" \
+              -F "compiler_version=gcc" \
+              -F "workflow_name=${{ github.workflow }}" \
+              -F "workflow_run_id=${{ github.run_number }}" \
+              -F "file=@fileop"
+            echo ""
+          fi
+
+          echo "=== Upload complete! ==="

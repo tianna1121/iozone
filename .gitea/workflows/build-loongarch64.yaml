@@ -1,0 +1,142 @@
+name: Build IOzone for LoongArch64
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      TZ: Asia/Shanghai
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install dependencies and LoongArch64 toolchain
+        run: |
+          apt-get update
+          apt-get install -y make git file curl tzdata wget xz-utils
+          ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+
+          echo "=== Downloading LoongArch64 cross-compiler ==="
+          # 从龙芯官方下载预编译工具链
+          wget -q https://github.com/loongson/build-tools/releases/download/2024.11.01/x86_64-cross-tools-loongarch64-binutils_2.43-gcc_14.2.0-glibc_2.40.tar.xz -O toolchain.tar.xz
+
+          echo "=== Extracting toolchain ==="
+          mkdir -p /opt/loongarch64
+          tar -xf toolchain.tar.xz -C /opt/loongarch64 --strip-components=1
+          rm toolchain.tar.xz
+
+          export PATH=/opt/loongarch64/bin:$PATH
+          echo "=== Toolchain version ==="
+          loongarch64-unknown-linux-gnu-gcc --version
+
+      - name: Clone repository
+        run: |
+          git clone --depth 1 http://gitea:3000/${{ github.repository }}.git .
+          ls -la src/current/
+
+      - name: Build IOzone for LoongArch64 (static)
+        run: |
+          cd src/current
+          export PATH=/opt/loongarch64/bin:$PATH
+
+          echo "=== Building IOzone for LoongArch64 ==="
+          CC=loongarch64-unknown-linux-gnu-gcc
+
+          # 编译主程序 iozone
+          echo "--- Building iozone ---"
+          $CC -O3 -c -static -Dunix -DHAVE_ANSIC_C -DASYNC_IO -DHAVE_PREAD \
+            -DNAME='"linux-loongarch64"' -DSHARED_MEM \
+            -Dlinux -D_LARGEFILE64_SOURCE \
+            iozone.c -o iozone.o
+
+          $CC -O3 -c -static -Dunix -DHAVE_ANSIC_C -DASYNC_IO \
+            -D_LARGEFILE64_SOURCE -DSHARED_MEM -Dlinux \
+            libbif.c -o libbif.o
+
+          $CC -O3 -c -static -Dunix -Dlinux -DHAVE_ANSIC_C -DASYNC_IO \
+            -D_LARGEFILE64_SOURCE \
+            libasync.c -o libasync.o
+
+          $CC -O3 -static iozone.o libasync.o libbif.o \
+            -lpthread -lrt -o iozone
+
+          if [ -f "iozone" ]; then
+            echo "✓ iozone built successfully"
+            file iozone
+            ls -lh iozone
+            cp iozone ../../
+          else
+            echo "✗ iozone build failed"
+            exit 1
+          fi
+
+          # 编译 fileop 工具
+          echo ""
+          echo "--- Building fileop ---"
+          $CC -O3 -static -D_GNU_SOURCE -Dlinux -c fileop.c -o fileop.o
+          $CC -O3 -static fileop.o -o fileop
+
+          if [ -f "fileop" ]; then
+            echo "✓ fileop built successfully"
+            file fileop
+            ls -lh fileop
+            cp fileop ../../
+          fi
+
+          echo ""
+          echo "=== Build Summary ==="
+          ls -lh ../../iozone ../../fileop 2>/dev/null || echo "Some builds failed"
+
+      - name: Upload binaries to Artifact Repository
+        env:
+          PLATFORM_URL: ${{ secrets.PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.PLATFORM_TOKEN }}
+        run: |
+          if [ -z "$PLATFORM_URL" ] || [ -z "$PLATFORM_TOKEN" ]; then
+            echo "Warning: PLATFORM_URL or PLATFORM_TOKEN not set, skipping upload"
+            exit 0
+          fi
+
+          VERSION="3.506.$(date +%Y%m%d%H%M%S)"
+
+          if [ -f "iozone" ]; then
+            echo "=== Uploading iozone-loongarch64 ==="
+            curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+              -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+              -F "name=iozone-loongarch64" \
+              -F "description=IOzone - Filesystem benchmark tool (LoongArch64 static ELF)" \
+              -F "version=${VERSION}" \
+              -F "git_commit=${{ github.sha }}" \
+              -F "git_branch=${{ github.ref_name }}" \
+              -F "git_repo=${{ github.repository }}" \
+              -F "build_config=loongarch64-unknown-linux-gnu-gcc -O3 -static" \
+              -F "compiler_version=gcc-14.2.0-loongarch64" \
+              -F "workflow_name=${{ github.workflow }}" \
+              -F "workflow_run_id=${{ github.run_number }}" \
+              -F "file=@iozone"
+            echo ""
+          fi
+
+          if [ -f "fileop" ]; then
+            echo "=== Uploading fileop-loongarch64 ==="
+            curl -X POST "${PLATFORM_URL}/api/v1/artifacts/" \
+              -H "Authorization: Bearer ${PLATFORM_TOKEN}" \
+              -F "name=fileop-loongarch64" \
+              -F "description=Fileop - File operation benchmark (LoongArch64 static ELF)" \
+              -F "version=${VERSION}" \
+              -F "git_commit=${{ github.sha }}" \
+              -F "git_branch=${{ github.ref_name }}" \
+              -F "git_repo=${{ github.repository }}" \
+              -F "build_config=loongarch64-unknown-linux-gnu-gcc -O3 -static" \
+              -F "compiler_version=gcc-14.2.0-loongarch64" \
+              -F "workflow_name=${{ github.workflow }}" \
+              -F "workflow_run_id=${{ github.run_number }}" \
+              -F "file=@fileop"
+            echo ""
+          fi
+
+          echo "=== Upload complete! ==="

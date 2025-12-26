@@ -37,14 +37,20 @@ jobs:
           # 使用交叉编译器静态编译
           CC=aarch64-linux-gnu-gcc
 
-          # 编译主程序 iozone
+          # 编译主程序 iozone (参考 makefile linux-arm 目标)
           echo "--- Building iozone ---"
-          $CC -O3 -static -D_GNU_SOURCE -DHAVE_ANSIC_C -DASYNC_IO \
-            -D__STDC__ -D_LARGEFILE64_SOURCE -Dunix -DHAVE_PREAD \
-            -c iozone.c -o iozone.o
+          $CC -O3 -c -static -Dunix -DHAVE_ANSIC_C -DASYNC_IO -DHAVE_PREAD \
+            -DNAME='"linux-arm64"' -DLINUX_ARM -DSHARED_MEM \
+            -Dlinux -D_LARGEFILE64_SOURCE \
+            iozone.c -o iozone.o
 
-          $CC -O3 -static -D_GNU_SOURCE -c libasync.c -o libasync.o
-          $CC -O3 -static -D_GNU_SOURCE -c libbif.c -o libbif.o
+          $CC -O3 -c -static -Dunix -DHAVE_ANSIC_C -DASYNC_IO \
+            -D_LARGEFILE64_SOURCE -DSHARED_MEM -Dlinux \
+            libbif.c -o libbif.o
+
+          $CC -O3 -c -static -Dunix -Dlinux -DHAVE_ANSIC_C -DASYNC_IO \
+            -D_LARGEFILE64_SOURCE \
+            libasync.c -o libasync.o
 
           $CC -O3 -static iozone.o libasync.o libbif.o \
             -lpthread -lrt -o iozone
